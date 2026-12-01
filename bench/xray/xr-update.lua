@@ -1,11 +1,11 @@
--- «Кадр» smart-terrain / xr_logic (xray-16: db.storage[npc_id]):
--- N объектов в большой хеш-таблице, K тиков; каждый тик — перебор
--- pairs, фильтрация по состоянию, запись полей, «поиск цели»
--- линейным сканом по соседям, редкие delete/insert (rehash).
--- Профиль: generic-for по хеш-таблице, целочисленные апдейты.
--- Детерминизм: поведение объекта зависит только от (id, tick),
--- «рандом» — чистый LCG без math.random (последовательности
--- PUC Lua и LuaJIT не совпадают).
+-- A smart-terrain / xr_logic "frame" (xray-16: db.storage[npc_id]):
+-- N objects in a large hash table, K ticks; each tick iterates
+-- with pairs, filters by state, writes fields, does a "target search"
+-- by linear scan over neighbours, occasional delete/insert (rehash).
+-- Profile: generic-for over a hash table, integer updates.
+-- Determinism: object behaviour depends only on (id, tick);
+-- the "random" is a pure LCG without math.random (the sequences of
+-- PUC Lua and LuaJIT differ).
 
 local N     = tonumber(arg and arg[1]) or 4000
 local TICKS = 600
@@ -14,7 +14,7 @@ local storage = {}
 local ids = {}
 
 for i = 1, N do
-  local id = i * 7 + 3                 -- разреженные id → hash-часть
+  local id = i * 7 + 3                 -- sparse ids → hash part
   ids[i] = id
   storage[id] = {
     hp = 40 + (i % 60), section = (i % 4 == 0) and "stalker" or "monster",
@@ -38,7 +38,7 @@ for tick = 1, TICKS do
       st.hp = st.hp - 1
       if st.hp <= 20 or s % 32 == 0 then st.state = 2; st.target = nil end
       if s % 8 == 0 then
-        -- «выбор цели»: линейный скан по соседям
+        -- "target selection": linear scan over neighbours
         local best, bd = nil, 2000000000
         for k = 1, 8 do
           local nst = storage[ids[1 + (s + k * 97) % N]]
@@ -57,7 +57,7 @@ for tick = 1, TICKS do
     end
   end
   sum = (sum + active) % 1000000007
-  -- редкий delete/insert: аллокация + rehash, как при спавне/деспавне NPC
+  -- occasional delete/insert: allocation + rehash, as on NPC spawn/despawn
   if tick % 20 == 0 then
     local victim = ids[1 + (tick * 13) % N]
     local st = storage[victim]

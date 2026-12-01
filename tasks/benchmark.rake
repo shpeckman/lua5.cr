@@ -62,7 +62,7 @@ def startup_overhead(vm) # min of 5 empty runs, subtracted from every bench
   end.min
 end
 
-def bench_path(name) # kernel'ы — в vendor-наборе, игровые — в bench/xray
+def bench_path(name) # kernels live in the vendor suite, game ones in bench/xray
   [File.join(SUITE, "#{name}.lua"), File.join(XRAY, "#{name}.lua")].find { |p| File.exist?(p) }
 end
 

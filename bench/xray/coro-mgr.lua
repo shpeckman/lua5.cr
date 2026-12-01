@@ -1,8 +1,8 @@
--- Менеджер корутин-таймеров (отложенные действия в модах,
--- scheme-логика с ожиданием): M корутин, каждая делает 8 wait(n)
--- с «случайными» задержками; менеджер каждый тик резюмит
--- просроченные. Порядок — массив, не pairs: детерминированно.
--- Профиль: create/resume/yield/status, передача значений.
+-- Coroutine timer manager (deferred actions in mods,
+-- scheme logic with waits): M coroutines, each does 8 wait(n)
+-- with "random" delays; every tick the manager resumes
+-- the expired ones. Order is an array, not pairs: deterministic.
+-- Profile: create/resume/yield/status, passing values.
 
 local M = tonumber(arg and arg[1]) or 80000
 
@@ -38,11 +38,11 @@ while alive > 0 do
         tasks[j] = false
         alive = alive - 1
       else
-        t.wake = tick + res               -- res = сколько тиков спать
+        t.wake = tick + res               -- res = ticks to sleep
       end
     end
   end
-  if tick > 100000 then break end         -- страховка
+  if tick > 100000 then break end         -- safety stop
 end
 
 print(string.format("coro-mgr %d %d %d", M, tick, sum))

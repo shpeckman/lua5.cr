@@ -1,158 +1,158 @@
-# lua5.cr — план бенчмарков
+# lua5.cr — benchmark plan
 
-Бенчмарки здесь не «похвастаться цифрой», а решить три задачи:
+The benchmarks here are not about "showing off a number"; they serve three purposes:
 
-1. **Регресс-трекинг** — изменения интерпретатора не должны незаметно
-   замедлять его. Результаты фиксируются в JSON, сравниваются с базой.
-2. **Точки фаз** — PLAN.md идёт AST-интерпретатор → VM → JIT. Один и тот же
-   набор на каждой фазе даёт измеримый ответ «VM быстрее интерпретатора
-   в X раз, JIT — в Y». Это критерий успеха фаз 3 и 5.
-3. **Сверка с референсами** — LuaJIT (jit on и jit off) и Lua 5.1 на тех же
-   скриптах. Не чтобы догонять (мы не догоняем, см. PLAN), а чтобы видеть
-   реальный зазор и понимать, где мы теряем больше всего.
+1. **Regression tracking** — interpreter changes must not slow it down
+   unnoticed. Results are recorded in JSON and compared against a baseline.
+2. **Phase checkpoints** — PLAN.md goes AST interpreter → VM → JIT. The same
+   suite at every phase gives a measurable answer: "the VM is X times faster
+   than the interpreter, the JIT Y times". This is the success criterion for phases 3 and 5.
+3. **Comparison with references** — LuaJIT (jit on and jit off) and Lua 5.1 on the same
+   scripts. Not to catch up (we aren't catching up, see PLAN), but to see
+   the real gap and understand where we lose the most.
 
 ---
 
-## Референсы
+## References
 
-| Референс        | Зачем                                            |
-|-----------------|--------------------------------------------------|
-| `luajit`        | верхняя планка производительности               |
-| `luajit -j off` | интерпретатор LuaJIT — честный «интерпретаторный» ориентир |
-| `lua5.1`        | исторический базлайн (то, на чём работала GSC)   |
+| Reference       | Purpose                                                       |
+|-----------------|---------------------------------------------------------------|
+| `luajit`        | upper bound on performance                                    |
+| `luajit -j off` | the LuaJIT interpreter — a fair "interpreter-level" yardstick |
+| `lua5.1`        | historical baseline (what GSC ran on)                         |
 
-Все результаты нормализуются к `luajit -j off` = 1.0, рядом печатаются
-абсолютные секунды. Нормализация к LuaJIT-*интерпретатору* честнее, чем к
-JIT: наш VM — тоже интерпретатор, и сравнение «интерпретатор с
-интерпретатором» показывает качество диспетчеризации, а не отсутствие JIT.
+All results are normalized to `luajit -j off` = 1.0, with absolute seconds
+printed alongside. Normalizing to the LuaJIT *interpreter* is fairer than to the
+JIT: our VM is also an interpreter, and an "interpreter versus
+interpreter" comparison shows the quality of dispatch, not the absence of a JIT.
 
-## Методика измерений
+## Measurement methodology
 
-### Время: внешний wall-clock
+### Time: external wall-clock
 
-- Harness запускает **исполняемый файл** (`bin/lua5`, `luajit`, `lua5.1`)
-  с бенч-скриптом и меряет время процесса по `Clock.monotonic`.
-  Один и тот же механизм для всех VM — сравнение честное.
-- **Калибровка пустого скрипта**: время запуска `return` вычитается
-  (стартовый оверхед у нас заведомо больше — Crystal-рантайм инициализируется
-  дольше C-шного).
-- Внутри скрипта — сам hot-loop и `os.clock()` в конце; harness сверяет
-  внутреннее и внешнее время (расхождение > 10% = подозрение на I/O или
-  зависание в рантайме).
+- The harness runs the **executable** (`bin/lua5`, `luajit`, `lua5.1`)
+  with the benchmark script and measures process time with `Clock.monotonic`.
+  The same mechanism for every VM, so the comparison is fair.
+- **Empty-script calibration**: the time to run `return` is subtracted
+  (our startup overhead is known to be larger — the Crystal runtime takes longer
+  to initialize than the C one).
+- Inside the script: the hot loop itself and `os.clock()` at the end; the harness cross-checks
+  internal and external time (a discrepancy > 10% = suspected I/O or
+  a stall in the runtime).
 
-### Статистика
+### Statistics
 
-- Каждый бенч: **1 прогрев + N запусков** (N = 5 по умолчанию).
-- Отчёт: `min` и `median`; `min` — основная метрика (стандарт Benchmarks
-  Game: минимум = наименьший шум), median — sanity-чек.
-- Коэффициент вариации > 5% → результат помечается `unstable`, в сравнении
-  с базой не участвует.
-- Длительность бенча подбирается так, чтобы на самом быстром референсе
-  (`luajit`) было **не меньше 0.1 с** — иначе меряем гранулярность таймера
-  и оверхед запуска процесса.
+- Each benchmark: **1 warmup + N runs** (N = 5 by default).
+- Report: `min` and `median`; `min` is the primary metric (the Benchmarks
+  Game standard: minimum = least noise), median is a sanity check.
+- Coefficient of variation > 5% → the result is marked `unstable` and is
+  excluded from the baseline comparison.
+- Benchmark duration is chosen so that on the fastest reference
+  (`luajit`) it runs **at least 0.1 s** — otherwise we measure timer granularity
+  and process startup overhead.
 
-### Контрольный checksum (guard корректности)
+### Control checksum (correctness guard)
 
-Каждый бенч-скрипт накапливает результат вычислений (сумма float или хеш
-строк) и печатает `CHECKSUM <значение>` последней строкой. Harness
-сравнивает checksum между **всеми** VM. Расхождение = бенч FAILED, а не
-«медленный результат»: бенч, который считает не то, что референсы,
-скорость не меряет. Это продолжение диф-тестов из PLAN.md, но на
-производительных скриптах.
+Each benchmark script accumulates the result of its computation (a float sum or a hash
+of strings) and prints `CHECKSUM <value>` as its last line. The harness
+compares the checksum across **all** VMs. A mismatch = the benchmark FAILED, not
+a "slow result": a benchmark that computes something different from the references
+isn't measuring speed. This extends the differential tests from PLAN.md, but on
+performance scripts.
 
-### Окружение (Linux)
+### Environment (Linux)
 
-- Сборка только `crystal build --release --no-debug`. Debug-сборка
-  в результатах помечается и отбрасывается.
-- `taskset -c <core>` — фиксированное ядро, не #0 (там прерывания).
-- Говернор `performance`, ноутбук от сети. Turbo отключить без root не
-  выйдет — просто зафиксировать: окружение записывается в JSON результата
-  (CPU, governor, сборка, дата) и сравнивать «сегодня против базы» имеет
-  смысл только на одной машине.
-- В горячем цикле — **ноль I/O** (`print` только checksum в конце).
-- `math.randomseed(42)` в начале каждого скрипта, если random используется.
+- Build with `crystal build --release --no-debug` only. A debug build
+  is flagged in the results and discarded.
+- `taskset -c <core>` — a pinned core, not #0 (interrupts land there).
+- The `performance` governor, laptop on mains power. Turbo can't be disabled
+  without root, so just record it: the environment is written to the result JSON
+  (CPU, governor, build, date), and comparing "today against the baseline" only
+  makes sense on the same machine.
+- **Zero I/O** in the hot loop (`print` only the checksum at the end).
+- `math.randomseed(42)` at the start of every script, if random is used.
 
-На macOS (нет `timeout(1)` и `/proc`) harness сам переключается на
-spawn + KILL по дедлайну и `sysctl` для CPU-строки; референсы собираются
-локально в `bench/vendor` (`lua-5.1.5` из tarball lua.org, LuaJIT —
-`make install PREFIX=bench/vendor/luajit`, для сборки нужен
+On macOS (no `timeout(1)` and no `/proc`) the harness switches on its own to
+spawn + KILL on a deadline and `sysctl` for the CPU string; the references are built
+locally in `bench/vendor` (`lua-5.1.5` from the lua.org tarball, LuaJIT via
+`make install PREFIX=bench/vendor/luajit`; building it requires
 `MACOSX_DEPLOYMENT_TARGET=$(sw_vers -productVersion)`).
 
 ---
 
-## Набор бенчмарков
+## Benchmark suite
 
-Лежат в `bench/*.lua`, один файл = один бенч. Текст скрипта **идентичен**
-для всех VM (чистая семантика 5.1, никаких `jit.*`).
+They live in `bench/*.lua`, one file = one benchmark. The script text is **identical**
+for all VMs (pure 5.1 semantics, no `jit.*`).
 
-### Micro — изолированные операции
+### Micro — isolated operations
 
-| Файл            | Что нагружает                                                     |
-|-----------------|-------------------------------------------------------------------|
-| `call.lua`      | вызов функции (0/3 аргумента), хвостовая рекурсия                 |
-| `arith.lua`     | int/double арифметика, сравнения                                  |
-| `str.lua`       | конкатенация `..`, `string.format`, `string.rep`                  |
-| `table.lua`     | создание таблиц, array-часть vs hash, вставка/удаление            |
-| `closure.lua`   | замыкания, upvalue-мутации                                        |
-| `meta.lua`      | `__index` (таблица/функция), `__add`, `__call`, `__eq`            |
-| `patterns.lua`  | `gsub`/`gmatch`/`find` на ~100 КБ текста — движок паттернов lstrlib |
-| `varargs.lua`   | `select('#', ...)`, `unpack`, varargs-проброс                      |
-| `sort.lua`      | `table.sort` с компаратором (стресс на колбэки из VM)             |
+| File           | What it stresses                                                       |
+|----------------|------------------------------------------------------------------------|
+| `call.lua`     | function calls (0/3 arguments), tail recursion                         |
+| `arith.lua`    | int/double arithmetic, comparisons                                     |
+| `str.lua`      | `..` concatenation, `string.format`, `string.rep`                      |
+| `table.lua`    | table creation, array part vs hash part, insertion/removal             |
+| `closure.lua`  | closures, upvalue mutation                                             |
+| `meta.lua`     | `__index` (table/function), `__add`, `__call`, `__eq`                  |
+| `patterns.lua` | `gsub`/`gmatch`/`find` on ~100 KB of text — the lstrlib pattern engine |
+| `varargs.lua`  | `select('#', ...)`, `unpack`, vararg forwarding                        |
+| `sort.lua`     | `table.sort` with a comparator (stresses callbacks from the VM)        |
 
-### Kernels — классика Benchmarks Game / lua-benchmarks
+### Kernels — Benchmarks Game / lua-benchmarks classics
 
-| Файл               | Что нагружает                          |
-|--------------------|----------------------------------------|
-| `nbody.lua`        | double-математика, массивы             |
-| `binary-trees.lua` | аллокации таблиц + GC                  |
-| `fannkuch.lua`     | целочисленные циклы, массивы            |
-| `spectral.lua`     | вложенные циклы, вызовы                |
-| `mandelbrot.lua`   | tight numeric loop                     |
-| `nsieve.lua`       | битовые операции, большие таблицы      |
-| `matrix.lua`       | naive умножение — двойная индексация   |
-| `jsonish.lua`      | сериализация глубокой таблицы в строки — типичная игровая нагрузка |
+| File               | What it stresses                                              |
+|--------------------|---------------------------------------------------------------|
+| `nbody.lua`        | double math, arrays                                           |
+| `binary-trees.lua` | table allocation + GC                                         |
+| `fannkuch.lua`     | integer loops, arrays                                         |
+| `spectral.lua`     | nested loops, calls                                           |
+| `mandelbrot.lua`   | tight numeric loop                                            |
+| `nsieve.lua`       | bit operations, large tables                                  |
+| `matrix.lua`       | naive multiplication — double indexing                        |
+| `jsonish.lua`      | serializing a deep table to strings — a typical game workload |
 
-Источники кода — github.com/keplerproject/lua-benchmarks (реальные,
-давно обкатанные), lua-users wiki (LuaPerformance-страница) и порты
-Benchmarks Game, с адаптацией под чистую 5.1 и одинаковые warmup-петли.
+Code sources: github.com/keplerproject/lua-benchmarks (real-world,
+long battle-tested), the lua-users wiki (the LuaPerformance page) and ports of the
+Benchmarks Game, adapted to pure 5.1 and identical warmup loops.
 
-### Macro — «игровые» сценарии
+### Macro — "game" scenarios
 
-То, ради чего проект существует. Пишем сами, по мотивам реальной нагрузки
-xray-16 (`db.storage`/xr_logic, script_callback_ex, luabind-классы,
-news_manager, task_manager, корутины модов). Лежат в `bench/xray/`,
-harness ищет скрипт сначала там, потом в vendor-наборе. «Рандом» —
-чистый LCG в Lua (последовательности `math.random` у PUC Lua и LuaJIT
-не совпадают → checksum разъедется), вывод детерминирован и одинаков
-на всех VM.
+The reason the project exists. We write these ourselves, modeled on the real workload of
+xray-16 (`db.storage`/xr_logic, script_callback_ex, luabind classes,
+news_manager, task_manager, mod coroutines). They live in `bench/xray/`;
+the harness looks for a script there first, then in the vendor suite. "Random" is
+a pure LCG in Lua (the `math.random` sequences of PUC Lua and LuaJIT
+differ → the checksums would diverge), so the output is deterministic and identical
+on all VMs.
 
-| Файл            | Сценарий                                                                       |
-|-----------------|--------------------------------------------------------------------------------|
-| `xr-update.lua` | «кадр» smart-terrain: `db.storage[npc_id]`, pairs-перебор, фильтрация, апдейты, выбор цели сканом, delete/insert (rehash) |
-| `events.lua`    | диспетчер колбэков (аналог `script_callback_ex`): тысячи замыканий, подписка/отписка на лету, string-keyed lookup |
-| `oop.lua`       | иерархия `Entity → NPC → Stalker` / `Monster` на `setmetatable`: полиморфные вызовы, super, методы через 3 уровня `__index` (аналог luabind-классов) |
-| `spawn.lua`     | churn мелких таблиц: hash+array+вложенная+строка, кольцо «долго живущих», остальное в GC (контраст с binary-trees: много мелкого) |
-| `news.lua`      | строковая нагрузка HUD/новостей: `string.format`, каскады `..`, `gsub`-плейсхолдеры, `rep/sub/find` |
-| `sort-queue.lua`| приоритетная очередь task_manager'а: `table.sort` с компаратором на записях, смена приоритетов, insert/remove |
-| `veclib.lua`    | векторная математика на `{x,y,z}`: шаг физики, дистанции, нормализация (только IEEE-детерминированные ops, без sin/cos) |
-| `coro-mgr.lua`  | менеджер корутин-таймеров (отложенные действия модов): create/resume/yield, расписание пробуждений |
+| File             | Scenario                                                                                                                                                              |
+|------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `xr-update.lua`  | a smart-terrain "frame": `db.storage[npc_id]`, pairs iteration, filtering, updates, target selection by scanning, delete/insert (rehash)                              |
+| `events.lua`     | callback dispatcher (analogue of `script_callback_ex`): thousands of closures, subscribing/unsubscribing on the fly, string-keyed lookup                              |
+| `oop.lua`        | `Entity → NPC → Stalker` / `Monster` hierarchy built on `setmetatable`: polymorphic calls, super, methods through 3 levels of `__index` (analogue of luabind classes) |
+| `spawn.lua`      | churn of small tables: hash+array+nested+string, a ring of "long-lived" ones, the rest left to the GC (contrast with binary-trees: lots of small objects)             |
+| `news.lua`       | HUD/news string workload: `string.format`, `..` cascades, `gsub` placeholders, `rep/sub/find`                                                                         |
+| `sort-queue.lua` | task_manager's priority queue: `table.sort` with a comparator on records, priority changes, insert/remove                                                             |
+| `veclib.lua`     | vector math on `{x,y,z}`: physics step, distances, normalization (only IEEE-deterministic ops, no sin/cos)                                                            |
+| `coro-mgr.lua`   | coroutine timer manager (deferred mod actions): create/resume/yield, wake-up scheduling                                                                               |
 
-### Не-исполнение: парсинг и старт
+### Non-execution: parsing and startup
 
-- **`parse.lua.bench`**: lex+parse большого файла (склейка conformance
-  + kernels, ~1 МБ) **без исполнения** (`loadstring` в цикле, результат
-  отбрасывается). Метрика — МБ/с. Парсер от VM не зависит — меряем уже
-  сейчас и на каждой фазе (регрессии лексера/парсера отдельно видны).
-- **Холодный старт**: время `bin/lua5 -e "return"` vs `luajit -e "return"`.
-  Для launcher/плагинов (PLAN, фаза 5) это отдельная важная метрика.
+- **`parse.lua.bench`**: lex+parse of a large file (conformance
+  + kernels concatenated, ~1 MB) **without execution** (`loadstring` in a loop, the result
+  is discarded). Metric: MB/s. The parser doesn't depend on the VM, so we measure it
+  now and at every phase (lexer/parser regressions show up separately).
+- **Cold start**: time of `bin/lua5 -e "return"` vs `luajit -e "return"`.
+  For the launcher/plugins (PLAN, phase 5) this is a separate, important metric.
 
-### Память
+### Memory
 
-- Peak RSS: чтение `/proc/self/status` → `VmHWM` в конце harness-обёртки
-  (или `/usr/bin/time -v` как кросс-VM вариант).
-- Для Crystal-VM дополнительно размер кучи Boehm (`GC` heap stats), чтобы
-  ловить утечки реестров/замыканий между запускам внутри процесса.
-- Память меряется на kernels (binary-trees — главный), micro не нужны.
+- Peak RSS: read `/proc/self/status` → `VmHWM` at the end of the harness wrapper
+  (or `/usr/bin/time -v` as the cross-VM option).
+- For the Crystal VM, additionally the Boehm heap size (`GC` heap stats), to
+  catch registry/closure leaks between runs within a single process.
+- Memory is measured on the kernels (binary-trees is the main one); micro benchmarks aren't needed.
 
 ---
 
@@ -160,50 +160,50 @@ harness ищет скрипт сначала там, потом в vendor-наб
 
 ```
 bench/
-  *.lua              # бенч-скрипты (общие для всех VM)
-  run.cr             # harness: запуск, тайминг, checksum, JSON
-  results/           # <дата>_<vm>.json + env-запись
-  base.json          # зафиксированная база для регресс-сравнения
+  *.lua              # benchmark scripts (shared by all VMs)
+  run.cr             # harness: launching, timing, checksum, JSON
+  results/           # <date>_<vm>.json + env record
+  base.json          # pinned baseline for regression comparison
 ```
 
-Команды (через `make` / shard task):
+Commands (via `make` / shard task):
 
-- `make bench` — текущая VM, все бенчи, N=5, пишет `results/`.
-- `make bench-all` — то же + `luajit`, `luajit -j off`, `lua5.1`.
-- `make bench-cmp` — diff против `base.json`; порог: замедление > 5%
-  на стабильном бенче = FAIL (быстрее — не FAIL).
-- `make bench-base` — перезаписать базу текущими результатами (явно, руками).
+- `make bench` — current VM, all benchmarks, N=5, writes `results/`.
+- `make bench-all` — the same + `luajit`, `luajit -j off`, `lua5.1`.
+- `make bench-cmp` — diff against `base.json`; threshold: a slowdown > 5%
+  on a stable benchmark = FAIL (faster is not a FAIL).
+- `make bench-base` — overwrite the baseline with the current results (explicitly, by hand).
 
-JSON на бенч: `{name, vm, min, median, cov, checksum, rss, env}`,
-env один на файл прогона.
+JSON per benchmark: `{name, vm, min, median, cov, checksum, rss, env}`,
+one env per run file.
 
-Harness не измеряет ничего внутри Lua — только вокруг процесса.
-Вся логика статистики и сравнения на Crystal, чтобы не дублировать её
-на трёх VM.
+The harness measures nothing inside Lua — only around the process.
+All the statistics and comparison logic is in Crystal, so it isn't duplicated
+across three VMs.
 
-## Правила против мусорных результатов
+## Rules against garbage results
 
-- Скрипт чистой 5.1; никаких `pcall` вокруг горячего цикла (кроме бенчей
-  ошибок — таких в наборе нет).
-- Не сравнивать между машинами / после смены governor — только base.json
-  с той же машины.
-- Один бенч = одна метрика. «Пофигурист» (сортировка + паттерны + строки
-  в одном файле) ничего не локализует.
-- Micro-бенчи не суммируются в «общий балл» — только по-отдельности;
-  сводный график — kernels normalized к `luajit -j off`.
-- Результат без записанного env не принимается.
+- Pure 5.1 scripts; no `pcall` around the hot loop (except for error
+  benchmarks — there are none in the suite).
+- Don't compare across machines / after a governor change — only against base.json
+  from the same machine.
+- One benchmark = one metric. A "kitchen-sink" benchmark (sorting + patterns + strings
+  in one file) localizes nothing.
+- Micro benchmarks are not summed into an "overall score" — only reported individually;
+  the summary chart is kernels normalized to `luajit -j off`.
+- A result without a recorded env is not accepted.
 
-## Этапы (привязка к фазам PLAN.md)
+## Stages (tied to the PLAN.md phases)
 
-1. **Сейчас (фаза 1)**: harness + micro + kernels + parse-бенч; первый
-   прогон `bench-all` — фиксация точки AST-интерпретатора. Ожидание:
-   в разы медленнее `luajit -j off` — это норма и не баг; важно, ЧТО
-   именно медленнее (micro покажут: диспетчер, аллокации, паттерны).
-2. **Фаза 3 (VM)**: тот же набор без изменений. Метрика — ratio
-   `vm / interp` по каждому бенчу. DoD фазы 3 по скорости: kernels
-   ускорились не менее чем в 2-3 раза; где нет — разбираться, что в
-   AST-walkerе мешало (обычно — смена Value-представления и аллокации Env).
-3. **Фаза 5 (JIT)**: ratio `jit / vm`, отдельно на kernels (должен расти)
-   и на macro (колбэки/метатаблицы — обычно растёт слабее; это ожидаемо).
-4. Macro-бенчи (`oop`, `events`, `sim`, `tasks`) — добавляются в фазе 1/2
-   по мере роста stdlib, до VM: к моменту фазы 3 набор должен быть полным.
+1. **Now (phase 1)**: harness + micro + kernels + parse benchmark; the first
+   `bench-all` run records the AST-interpreter checkpoint. Expectation:
+   several times slower than `luajit -j off` — that is normal, not a bug; what matters is WHAT
+   exactly is slower (micro will show: dispatcher, allocations, patterns).
+2. **Phase 3 (VM)**: the same suite, unchanged. Metric: the ratio
+   `vm / interp` for each benchmark. Phase 3 speed DoD: kernels
+   sped up by at least 2-3x; where they didn't, investigate what in the
+   AST walker was holding it back (usual fix: change the Value representation and Env allocation).
+3. **Phase 5 (JIT)**: the ratio `jit / vm`, separately on kernels (should grow)
+   and on macro (callbacks/metatables — usually grows less; this is expected).
+4. Macro benchmarks (`oop`, `events`, `sim`, `tasks`) — added in phase 1/2
+   as the stdlib grows, before the VM: by phase 3 the suite must be complete.

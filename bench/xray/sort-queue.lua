@@ -1,8 +1,8 @@
--- Приоритетная очередь на table.sort с компаратором
--- (task_manager, сортировки онлайн-объектов): очередь из M записей,
--- R раундов: достать срочные, поменять приоритеты половине,
--- пересортировать, добавить новых.
--- Профиль: компаратор из VM (колбэки в C-код sort), доступ к полям,
+-- Priority queue on table.sort with a comparator
+-- (task_manager, sorting online objects): a queue of M entries,
+-- R rounds: pop urgent ones, change priorities of half,
+-- re-sort, add new ones.
+-- Profile: comparator from the VM (callbacks into sort's C code), field access,
 -- table.insert/remove.
 
 local M     = tonumber(arg and arg[1]) or 2000
@@ -14,7 +14,7 @@ end
 
 local function less(a, b)
   if a.prio ~= b.prio then return a.prio < b.prio end
-  return a.id < b.id                     -- полный порядок: sort детерминирован
+  return a.id < b.id                     -- total order: sort is deterministic
 end
 
 local q = {}

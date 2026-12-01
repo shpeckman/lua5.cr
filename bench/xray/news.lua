@@ -1,8 +1,8 @@
--- Строковая нагрузка HUD/новостей (news_manager, форматирование
--- сообщений): K сообщений через string.format, конкатенацию ..,
--- gsub-подстановку плейсхолдеров, периодически string.rep/sub/find.
--- Профиль: аллокация строк, format, gsub — то, чего в числовых
--- kernel'ах нет вовсе.
+-- HUD/news string workload (news_manager, message
+-- formatting): K messages via string.format, concatenation ..,
+-- gsub placeholder substitution, periodic string.rep/sub/find.
+-- Profile: string allocation, format, gsub: things numeric
+-- kernels don't have at all.
 
 local K = tonumber(arg and arg[1]) or 1000000
 
@@ -44,7 +44,7 @@ for i = 1, K do
     sum = hstr(sum, line)
   end
   if s % 97 == 0 then
-    local blob = string.rep(msg, 3)       -- редкая длинная строка
+    local blob = string.rep(msg, 3)       -- occasional long string
     sum = hstr(sum, string.sub(blob, 10, 120))
   end
   if s % 11 == 0 then

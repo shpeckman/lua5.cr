@@ -1,150 +1,150 @@
-# FasterBenchmarks — где и как догонять LuaJIT
+# FasterBenchmarks — where and how to catch up with LuaJIT
 
-Дата: 2026-11-08. Отчёт `rake benchmark:report`, min-of-3:
+Date: 2026-11-08. Report from `rake benchmark:report`, min-of-3:
 lua5.1 `81cc6da`, luajit `f39267a`, clua `b095ec0`.
 
-## 1. Точка отсчёта
+## 1. Baseline
 
-| bench           | lua5.1 | luajit | clua | clua/jit | что в горячем цикле                                   |
+| bench           | lua5.1 | luajit | clua | clua/jit | what's in the hot loop                                |
 |-----------------|--------|--------|------|----------|-------------------------------------------------------|
-| nbody           | 4.206  | 0.405  | 1.893| 4.7x     | ~12 строковых табличных доступов (`bj.x`, `bj.vx=…`) + нативный `sqrt`; Lua-вызовов нет |
-| fannkuch        | 2.504  | 0.403  | 0.892| 2.2x     | целочисленная арифметика + доступы к массиву          |
-| spectral-norm   | 12.011 | 0.304  | 5.896| 19.4x    | `A(i,j)` — Lua-замыкание, 125M вызовов; upvalue-доступы |
-| binary-trees    | 1.205  | 0.303  | 1.192| 3.9x     | аллокация таблиц/замыканий (allocation-bound)         |
-| nsieve          | 1.703  | 0.402  | 1.093| 2.7x     | таблица-«решето», числовые ключи                      |
-| mandelbrot      | 6.208  | 0.504  | 1.393| 2.8x     | чистая float-арифметика; ни вызовов, ни таблиц        |
-| series          | 0.704  | 0.303  | 0.592| 2.0x     | `f(omegan*x)` — **нативные** `math.sin`/`cos`, `^`    |
-| partialsums     | 1.504  | 0.403  | 0.793| 2.0x     | `Alt(i)`, `Denom(i)` — 1–2 Lua-вызова на итерацию     |
-| recursive-fib   | 2.907  | 1.814  | 1.793| 1.0x     | рекурсия; LuaJIT слаб в глубокой рекурсии (трейсы рвутся) — паритет, не победа |
-| array3d         | 5.306  | 0.204  | 5.998| 29.4x    | generic-for (`TFORCALL`!) + метод `arr:set` + `image[pos]=p` |
-| fasta           | 2.305  | 0.803  | 4.294| 5.3x     | строки, random, таблицы                               |
-| scimark-fft     | 24.624 | 0.903  | 7.898| 8.7x     | таблицы чисел + float-арифметика, циклы               |
+| nbody           | 4.206  | 0.405  | 1.893| 4.7x     | ~12 string-keyed table accesses (`bj.x`, `bj.vx=…`) + native `sqrt`; no Lua calls |
+| fannkuch        | 2.504  | 0.403  | 0.892| 2.2x     | integer arithmetic + array accesses                   |
+| spectral-norm   | 12.011 | 0.304  | 5.896| 19.4x    | `A(i,j)` — Lua closure, 125M calls; upvalue accesses  |
+| binary-trees    | 1.205  | 0.303  | 1.192| 3.9x     | table/closure allocation (allocation-bound)           |
+| nsieve          | 1.703  | 0.402  | 1.093| 2.7x     | "sieve" table, numeric keys                           |
+| mandelbrot      | 6.208  | 0.504  | 1.393| 2.8x     | pure float arithmetic; no calls, no tables            |
+| series          | 0.704  | 0.303  | 0.592| 2.0x     | `f(omegan*x)` — **native** `math.sin`/`cos`, `^`      |
+| partialsums     | 1.504  | 0.403  | 0.793| 2.0x     | `Alt(i)`, `Denom(i)` — 1–2 Lua calls per iteration    |
+| recursive-fib   | 2.907  | 1.814  | 1.793| 1.0x     | recursion; LuaJIT is weak at deep recursion (traces abort) — parity, not a win |
+| array3d         | 5.306  | 0.204  | 5.998| 29.4x    | generic-for (`TFORCALL`!) + the `arr:set` method + `image[pos]=p` |
+| fasta           | 2.305  | 0.803  | 4.294| 5.3x     | strings, random, tables                               |
+| scimark-fft     | 24.624 | 0.903  | 7.898| 8.7x     | number tables + float arithmetic, loops               |
 
-LuaJIT исполняет array3d одним сфузженным трейсом «без единого
-вызова» (call forwarding: тела итератора и `array_set` вшиты в трейс,
-~7.5 нс/итер ≈ пара десятков инструкций); у нас ~220 нс/итер —
-интерпретируемый generic-for + два реальных вызова с гвардами.
+LuaJIT runs array3d as a single fused trace "without a
+single call" (call forwarding: the iterator and `array_set` bodies are
+inlined into the trace, ~7.5 ns/iter ≈ a couple dozen instructions); we take
+~220 ns/iter — an interpreted generic-for + two real calls with guards.
 
-## 2. Диагноз по профилям (perf, 2026-11-08)
+## 2. Diagnosis from profiles (perf, 2026-11-08)
 
-- **array3d**: ~45% стенового времени — `GC_mark_from` во всех
-  GC-потоках Boehm (27M boxed-элементов `image` = 432 MB
-  сканируемой памяти). Главный цикл generic-for **не компилируется**:
-  `TFORCALL` → `CompileBail` (`src/jit/compiler.cr:756`) — весь цикл
-  интерпретируемый, OSR-попытка сгорает один раз. Компилируются
-  только `array_set` и итератор.
-- **spectral-norm**: ~70% времени в JIT-коде + **7.2% `jit_getupval`**
-  — каждый доступ к upvalue через хелпер. Основное — 125M вызовов
-  `A(i,j)` без инлайнинга: на каждый ~12 guard-загрузок в
+- **array3d**: ~45% of wall-clock time is `GC_mark_from` across all
+  Boehm GC threads (27M boxed `image` elements = 432 MB
+  of memory to scan). The main generic-for loop **does not compile**:
+  `TFORCALL` → `CompileBail` (`src/jit/compiler.cr:756`) — the whole loop
+  is interpreted; the single OSR attempt fails. Only
+  `array_set` and the iterator get compiled.
+- **spectral-norm**: ~70% of time in JIT code + **7.2% `jit_getupval`**
+  — every upvalue access goes through a helper. The bulk is 125M calls to
+  `A(i,j)` with no inlining: each one costs ~12 guard loads in
   `emit_call_fast` (`src/jit/compiler.cr:1202`) + bookkeeping.
-- **partialsums**: в пост-оптимизационном IR (`LUA5_JIT_DUMP`) видно:
-  на итерацию 1–2 JIT→JIT вызова `Alt`/`Denom` с полной цепочкой
-  гвардов (compiled-tag, arity, vararg, coroutine, hooks, depth,
-  stack-cap) + nil-fill результатов + memcpy аргументов.
-- **scimark-fft**: ~100% времени в JIT-коде; на каждый табличный
-  доступ цепочка гвардов (тег таблицы, метатаблица, интегральность
-  ключа ×2, границы, hole-check) + боксинг в 16-байтные `{i32,i64}`
+- **partialsums**: the post-optimization IR (`LUA5_JIT_DUMP`) shows
+  1–2 JIT→JIT calls to `Alt`/`Denom` per iteration, each with the full
+  guard chain (compiled-tag, arity, vararg, coroutine, hooks, depth,
+  stack-cap) + nil-fill of the results + memcpy of the arguments.
+- **scimark-fft**: ~100% of time in JIT code; every table access
+  carries a guard chain (table tag, metatable, integer-key check
+  ×2, bounds, hole-check) + boxing into 16-byte `{i32,i64}`
   (`emit_gettable`/`emit_settable`).
-- **mandelbrot**: после back-edge числовой провенанс регистров умирает
-  (кроме ctrl/limit/step FORLOOP) → tag-checks (`numok/numbad`-цепочки)
-  переделываются каждую итерацию.
-- Компиляция ORC сама по себе дешёвая (~0.2 с на запуск fft),
-  порог OSR 500 срабатывает везде, где есть циклы; частичные
-  рерайт-профили были артефактом измерения.
+- **mandelbrot**: after the back-edge, the numeric provenance of registers is lost
+  (except FORLOOP ctrl/limit/step) → tag-checks (`numok/numbad` chains)
+  are redone every iteration.
+- ORC compilation itself is cheap (~0.2 s per fft run),
+  the OSR threshold of 500 fires wherever there are loops; the partial
+  rewrite profiles were a measurement artifact.
 
-## 3. Механизмы (ранжировано: эффект × шанс обогнать × охват)
+## 3. Mechanisms (ranked by impact × chance to overtake × coverage)
 
-### FB1 — Loop-carried numeric SSA / hoisting гвардов (расширение M3.7)
+### FB1 — Loop-carried numeric SSA / guard hoisting (extension of M3.7)
 
-Самый широкий кластер: **mandelbrot, scimark-fft, nbody, nsieve,
-fannkuch** (5 тестов). Технически самый дешёвый — не новый механизм,
-а распространение существующего loop-SSA (сейчас только для
-ctrl/limit/step в `emit_forloop`, `src/jit/compiler.cr:1101`) на все
-регистры: факт «R[x] — число», валидный на входе в цикл, протаскивается
-через phi на голове, если тело его не убивает. Снимает per-iteration
-tag-checks и повторные гварды таблиц.
+The widest cluster: **mandelbrot, scimark-fft, nbody, nsieve,
+fannkuch** (5 benchmarks). Technically the cheapest — not a new mechanism,
+but an extension of the existing loop-SSA (currently only for
+ctrl/limit/step in `emit_forloop`, `src/jit/compiler.cr:1101`) to all
+registers: the fact "R[x] is a number", valid on loop entry, is carried
+through the phi at the loop header unless the body kills it. Removes
+per-iteration tag-checks and repeated table guards.
 
-Шанс обогнать: **mandelbrot и fannkuch (2.0–2.8x) — реальный**.
+Chance to overtake: **mandelbrot and fannkuch (2.0–2.8x) — realistic**.
 
-### FB2 — Инлайнинг горячих Lua-вызовов (M5 из JIT.md)
+### FB2 — Inlining hot Lua calls (M5 from JIT.md)
 
-Самый эффектный: **spectral-norm (19.4x → потенциально 2–3x),
-partialsums, series-часть, array3d-часть**. Малые листовые прототипы
-(A — 3 инструкции чистой арифметики) инлайнятся в callsite с
-identity-гвардом на замыкание + гвардом arity/типов; деопт при
-невыполнении. Это аналог call forwarding у LuaJIT.
+The most dramatic: **spectral-norm (19.4x → potentially 2–3x),
+partialsums, part of series, part of array3d**. Small leaf prototypes
+(A is 3 instructions of pure arithmetic) are inlined into the callsite with
+an identity guard on the closure + an arity/type guard; deopt on
+guard failure. This is the counterpart of LuaJIT's call forwarding.
 
-Вместе с FB2, как минимум:
-- **Инлайн GETUPVAL** — тривиально по устройству `UpValue`
+Alongside FB2, at a minimum:
+- **Inline GETUPVAL** — trivial given how `UpValue` is laid out
   (`src/value.cr:971`: open = `stack`+`idx`, closed = `value`):
-  пара загрузок вместо call. Сразу −7% spectral-norm, помогает
-  всем замыканиям в циклах.
+  a couple of loads instead of a call. An immediate −7% on spectral-norm, and it helps
+  every closure in a loop.
 
-Шанс обогнать: **partialsums, series — реальный** (нужно ~2x на
-числовом цикле).
+Chance to overtake: **partialsums, series — realistic** (needs ~2x on
+a numeric loop).
 
-### FB3 — TFORCALL (generic-for) в JIT + unboxed Float64-массивы
+### FB3 — TFORCALL (generic-for) in the JIT + unboxed Float64 arrays
 
-- `TFORCALL` сейчас валят компиляцию всего прототипа
-  (`src/jit/compiler.cr:756`) → главный цикл array3d (и любой код с
-  `for … in pairs/t:iter()`) интерпретируемый.
-- Спекулятивная unboxed array part в `LuaTable`: массив, держащий
-  только числа, хранится в отдельном буфере `Float64[]`; появление
-  не-числа → репак/деопт. Три выигрыша: вдвое меньше памяти, Boehm
-  не сканирует буфер как указатели (array3d: 45% GC!), LLVM получает
-  чистые `double[]` load/store и может векторизовать fft.
+- `TFORCALL` currently aborts compilation of the whole prototype
+  (`src/jit/compiler.cr:756`) → the main loop of array3d (and any code with
+  `for … in pairs/t:iter()`) is interpreted.
+- A speculative unboxed array part in `LuaTable`: an array holding
+  only numbers is stored in a separate `Float64[]` buffer; a non-number
+  appearing → repack/deopt. Three wins: half the memory, Boehm
+  does not scan the buffer for pointers (array3d: 45% GC!), LLVM gets
+  clean `double[]` loads/stores and can vectorize fft.
 
-Полная победа в array3d маловероятна (нужно ~29x против одного
-сфузженного трейса LuaJIT); реалистично 3–5x.
+A full win on array3d is unlikely (it would take ~29x against LuaJIT's single
+fused trace); 3–5x is realistic.
 
-### FB4 — Прямой вызов нативных функций из JIT
+### FB4 — Direct calls to native functions from the JIT
 
-**series** (`f` = `math.sin`/`cos` — нативные, M5 неприменим), nbody
-(`sqrt`). Задел есть: `fast1 : (Float64 -> Float64)?` в
-`src/value.cr:1141`. Нужно: inline-cache указателя нативной функции
-в callsite (гвард identity) + прямой call, минуя `jit_dispatch_call`
-и нативный кадр, где семантика позволяет.
+**series** (`f` = `math.sin`/`cos` — native, so M5 does not apply), nbody
+(`sqrt`). The groundwork is there: `fast1 : (Float64 -> Float64)?` in
+`src/value.cr:1141`. Needed: an inline cache of the native function pointer
+at the callsite (identity guard) + a direct call, bypassing `jit_dispatch_call`
+and the native frame, where semantics allow.
 
-## 4. Что НЕ выиграем (не тратить силы)
+## 4. What we WON'T win (don't spend effort)
 
-- **binary-trees** — allocation-bound: у LuaJIT бамп-аллокация в своем
-  GC, у нас Boehm-malloc через хелпер. Обгон = inline-аллокация,
-  большое усилие ради одного теста.
-- **fasta** — строковая конкатенация + random; выигрыш LuaJIT системный.
-- **recursive-fib** — уже паритет (1.793 vs 1.814, ~1.2% — шум min-of-3);
-  углублять отрыв можно лишь дешевизной call path, инлайнинг рекурсии
-  невозможен.
+- **binary-trees** — allocation-bound: LuaJIT does bump allocation in its own
+  GC, we do Boehm malloc through a helper. Overtaking = inline allocation,
+  a big effort for a single benchmark.
+- **fasta** — string concatenation + random; LuaJIT's advantage is systemic.
+- **recursive-fib** — already at parity (1.793 vs 1.814, ~1.2% is min-of-3 noise);
+  the lead can only be widened with a cheaper call path; inlining recursion
+  is impossible.
 
-## 5. Порядок работ
+## 5. Order of work
 
-1. **FB1** loop-SSA — cheapest, 5 тестов, старт для всего остального
-   (после него чище измеряется вклад FB2–FB4).
-2. **GETUPVAL-инлайн** (часы работы, изолированный кусок).
-3. **FB2** M5-инлайнинг — spectral-norm/partialsums.
-4. **FB4** нативные вызовы — series.
-5. **FB3** TFORCALL → потом unboxed-массивы (самый большой кусок,
-   трогает `LuaTable` и GC-инварианты).
+1. **FB1** loop-SSA — cheapest, 5 benchmarks, the starting point for everything else
+   (after it, the contribution of FB2–FB4 can be measured more cleanly).
+2. **GETUPVAL inlining** (hours of work, an isolated piece).
+3. **FB2** M5 inlining — spectral-norm/partialsums.
+4. **FB4** native calls — series.
+5. **FB3** TFORCALL → then unboxed arrays (the biggest piece,
+   touches `LuaTable` and GC invariants).
 
-После каждого шага — `rake benchmark:report` + perf-профиль худших
-(методика ниже). Критерий успеха FB1: исчезновение `numok/numbad`-цепочек
-из тела цикла в `*-post.ll` (дамп через `LUA5_JIT_DUMP=dir`).
+After each step — `rake benchmark:report` + a perf profile of the worst ones
+(method below). Success criterion for FB1: the `numok/numbad` chains disappear
+from the loop body in `*-post.ll` (dumped via `LUA5_JIT_DUMP=dir`).
 
-## 6. Методика проверки
+## 6. Verification method
 
 ```sh
-# профиль худшего теста
+# profile the worst benchmark
 perf record -g -- bin/lua5 bench/vendor/LuaJIT-test-cleanup/bench/<b>.lua <param>
 perf report --stdio --no-children --percent-limit 1
 
-# дамп IR (pre/post оптимизаций)
+# IR dump (pre/post optimization)
 LUA5_JIT_DUMP=/tmp/jd bin/lua5 … ; ls /tmp/jd/*-post.ll
 
-# трасса tier-up (что скомпилировалось / что bail)
+# tier-up trace (what compiled / what bailed)
 LUA5_JIT=trace bin/lua5 … 2>&1 | grep -E 'compiled|bail'
 
-# только интерпретатор (изоляция вклада JIT)
+# interpreter only (isolates the JIT's contribution)
 LUA5_JIT_THRESHOLD=999999999 bin/lua5 …
 ```
 
-Килл-свитчи для бисекции: `LUA5_JIT_FASTCALL`, `LUA5_JIT_EDGE`,
+Kill switches for bisection: `LUA5_JIT_FASTCALL`, `LUA5_JIT_EDGE`,
 `LUA5_JIT_PHIMERGE`, `LUA5_JIT_PIPELINE` (`src/jit/compiler.cr:146`).

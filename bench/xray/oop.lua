@@ -1,8 +1,8 @@
--- ООП в стиле игровых скриптов (все объекты игры для Lua — классы,
--- у нас — аналог на setmetatable): иерархия Entity -> NPC -> Stalker
--- и Entity -> Monster, полиморфные update/on_hit, super-вызовы,
--- методы, найденные через 3 уровня __index.
--- Профиль: метатабельная диспетчеризация, вызовы методов, self-доступ.
+-- Game-script-style OOP (every game object is a class for Lua;
+-- here an equivalent via setmetatable): hierarchy Entity -> NPC -> Stalker
+-- and Entity -> Monster, polymorphic update/on_hit, super calls,
+-- methods found through 3 levels of __index.
+-- Profile: metatable dispatch, method calls, self access.
 
 local N     = tonumber(arg and arg[1]) or 5000
 local TICKS = 1000
@@ -22,7 +22,7 @@ function Entity.new(cls, id)
   }
   return setmetatable(o, cls)
 end
-function Entity:emit(val)                 -- находится через цепочку __index
+function Entity:emit(val)                 -- found via the __index chain
   self.log = (self.log + val) % 1000000007
   return self.log
 end
@@ -37,7 +37,7 @@ end
 
 local NPC = class(Entity)
 function NPC:update(dt)
-  Entity.update(self, dt)                 -- super-вызов
+  Entity.update(self, dt)                 -- super call
   self.hp = self.hp - dt * 0.5
 end
 
@@ -48,7 +48,7 @@ function Stalker:update(dt)
 end
 function Stalker:attack(target, dmg)
   local died = target:on_hit(dmg)
-  self:emit(dmg)                          -- метод класса Entity
+  self:emit(dmg)                          -- Entity class method
   return died
 end
 
@@ -68,13 +68,13 @@ for tick = 1, TICKS do
   local dt = tick % 4 + 1
   for i = 1, N do
     local o = objs[i]
-    o:update(dt)                          -- полиморфизм: Stalker/Monster
-    if not o.dead and i % 4 == 0 then     -- только сталкеры умеют attack
+    o:update(dt)                          -- polymorphism: Stalker/Monster
+    if not o.dead and i % 4 == 0 then     -- only stalkers can attack
       local t = objs[1 + (i * 7) % N]
-      o:attack(t, dt * 0.5)               -- cross-вызовы on_hit/emit
+      o:attack(t, dt * 0.5)               -- cross calls to on_hit/emit
     end
     if o.dead and (i + tick) % 37 == 0 then
-      o.hp = 100.0                        -- «респавн»
+      o.hp = 100.0                        -- "respawn"
       o.dead = false
     end
   end

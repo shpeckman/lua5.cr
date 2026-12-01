@@ -1,9 +1,9 @@
--- Диспетчер колбэков (аналог script_callback_ex и luabind-функторов
--- в xray-16: движок дергает Lua-функции каждый кадр):
--- M подписчиков на 4 события, K тиков; колбэки — замыкания из фабрики,
--- часть отписывается и переподписывается на лету.
--- Профиль: вызовы функций из VM, замыкания, string-keyed lookup,
--- table.remove/insert в горячем цикле.
+-- Callback dispatcher (like script_callback_ex and luabind functors
+-- in xray-16: the engine calls Lua functions every frame):
+-- M subscribers to 4 events, K ticks; callbacks are closures from a factory,
+-- some unsubscribe and resubscribe on the fly.
+-- Profile: function calls from the VM, closures, string-keyed lookup,
+-- table.remove/insert in a hot loop.
 
 local M     = tonumber(arg and arg[1]) or 20000
 local TICKS = 600
@@ -38,7 +38,7 @@ for tick = 1, TICKS do
         table.remove(list, j)
       else
         sum = (sum + f(j, a1, a2)) % 1000000007
-        if (j + tick) % 23 == 0 then list[j] = false end           -- отписка
+        if (j + tick) % 23 == 0 then list[j] = false end           -- unsubscribe
         if (j * 13 + tick) % 41 == 0 then subscribe(list, j + tick) end
       end
     end

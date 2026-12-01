@@ -1,8 +1,8 @@
--- Векторная математика на плоских таблицах {x,y,z} (AI-логика
--- скриптов без движковых векторов): N сущностей, K тиков,
--- шаг «физики», дистанция до цели, нормализация направления.
--- Только +,-,*,/,sqrt — IEEE-детерминированные операции
--- (никаких sin/cos: libm может отличаться между сборками).
+-- Vector math on flat {x,y,z} tables (script AI logic
+-- without engine vectors): N entities, K ticks,
+-- a "physics" step, distance to target, direction normalization.
+-- Only +,-,*,/,sqrt: IEEE-deterministic operations
+-- (no sin/cos: libm may differ between builds).
 
 local N     = tonumber(arg and arg[1]) or 3000
 local TICKS = 3000
@@ -33,7 +33,7 @@ for _ = 1, TICKS do
     local d2 = dx * dx + dy * dy + dz * dz
     local d = math.sqrt(d2)
     if d > 1 then
-      local inv = 0.01 / d                -- steer к цели + торможение
+      local inv = 0.01 / d                -- steer to target + braking
       e.vx = e.vx * 0.99 + dx * inv
       e.vy = e.vy * 0.99 + dy * inv
       e.vz = e.vz * 0.99 + dz * inv

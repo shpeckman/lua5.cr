@@ -1,291 +1,291 @@
-# lua5.cr — план
+# lua5.cr — plan
 
-Полный интерпретатор Lua 5.1 (+ расширения LuaJIT) **на Crystal**, без нативного
-Lua и без C-слоя вообще. Цель — не «ещё один Lua», а **luabind к Crystal-объектам**:
-скрипты дергают Crystal-классы напрямую, через макросы и компайл-тайм рефлексию,
-с общим GC и общей моделью исключений. C-API (`lua_State`, стек, `lua_push*`)
-не реализуется принципиально — он и есть источник класса багов, от которого
-уходим (сравни: SIGSEGV в `strcmp` при `alife():object(nil)` — типичный баг
-C-границы, здесь невозможен по построению).
+A complete Lua 5.1 interpreter (+ LuaJIT extensions) **in Crystal**, with no native
+Lua and no C layer at all. The goal is not "yet another Lua" but a **luabind for Crystal objects**:
+scripts call Crystal classes directly, through macros and compile-time reflection,
+with a shared GC and a shared exception model. The C API (`lua_State`, the stack, `lua_push*`)
+is deliberately not implemented — it is precisely the source of the class of bugs we are
+moving away from (compare: SIGSEGV in `strcmp` on `alife():object(nil)` — a typical
+C-boundary bug, impossible here by construction).
 
-Стратегия — **порт MoonSharp (C#) модуль за модулем**, не изобретаем свои
-решения: MoonSharp прошёл этот путь (AST-интерпретатор → байткод-VM →
-interop-слой) и его структура почти один-в-один ложится на Crystal.
-
----
-
-## Соответствие модулей MoonSharp ↔ lua5.cr
-
-| MoonSharp (C#)                    | lua5.cr (Crystal)            | Фаза |
-|-----------------------------------|------------------------------|------|
-| Errors/                           | errors (в token.cr, value.cr)| 1 ✅ |
-| Lexer/                            | lexer.cr, token.cr           | 1 ✅ |
-| Parsing/                          | parser.cr, ast.cr            | 1 ✅ |
-| Tree/ (AST-интерпретатор)         | interp.cr                    | 1 ✅ |
-| Runtime/ (метатаблицы, диспетч)   | interp.cr (metatable-секция) | 1 ✅ |
-| DataTypes/ (DynValue, Table…)     | value.cr                     | 1 ✅ |
-| StdLib: base/math/table/string    | stdlib/{base,math,table_lib,string_lib}.cr | 1 |
-| StdLib: string patterns (lstrlib) | pattern.cr                   | 1 |
-| Interop/ (наш luabind)            | interop.cr                   | 1 (срез), 4 (полный) |
-| StdLib: coroutine                 | stdlib/coroutine.cr          | 3 |
-| Execution/ VM (байткод)           | vm.cr + value.cr (struct Value) | 3 |
-| StdLib: os/io/debug, Loaders      | stdlib/os.cr и др.           | 2 |
-| — (нет у MoonSharp)               | JIT                          | 5 (опционально) |
-
-MVP (фаза 1) повторяет эволюцию самого MoonSharp: сначала tree-interpreter —
-он проще для портирования семантики и отладки, VM приходит позже.
+The strategy is to **port MoonSharp (C#) module by module**, not to invent our own
+solutions: MoonSharp has already walked this path (AST interpreter → bytecode VM →
+interop layer) and its structure maps almost one-to-one onto Crystal.
 
 ---
 
-## Фазы
+## MoonSharp ↔ lua5.cr module mapping
 
-### Фаза 0 — каркас ✅
-shard-проект, CLI `bin/lua5`, spec-раннер conformance-файлов.
+| MoonSharp (C#)                    | lua5.cr (Crystal)                          | Phase               |
+|-----------------------------------|--------------------------------------------|---------------------|
+| Errors/                           | errors (in token.cr, value.cr)             | 1 ✅                 |
+| Lexer/                            | lexer.cr, token.cr                         | 1 ✅                 |
+| Parsing/                          | parser.cr, ast.cr                          | 1 ✅                 |
+| Tree/ (AST interpreter)           | interp.cr                                  | 1 ✅                 |
+| Runtime/ (metatables, dispatch)   | interp.cr (metatable section)              | 1 ✅                 |
+| DataTypes/ (DynValue, Table…)     | value.cr                                   | 1 ✅                 |
+| StdLib: base/math/table/string    | stdlib/{base,math,table_lib,string_lib}.cr | 1                   |
+| StdLib: string patterns (lstrlib) | pattern.cr                                 | 1                   |
+| Interop/ (our luabind)            | interop.cr                                 | 1 (slice), 4 (full) |
+| StdLib: coroutine                 | stdlib/coroutine.cr                        | 3                   |
+| Execution/ VM (bytecode)          | vm.cr + value.cr (struct Value)            | 3                   |
+| StdLib: os/io/debug, Loaders      | stdlib/os.cr etc.                          | 2                   |
+| — (not in MoonSharp)              | JIT                                        | 5 (optional)        |
 
-### Фаза 1 — MVP (совместимость семантики) ✅
-- Лексер 5.1 (+ `\x`/`\z` из LuaJIT), парсер полного грамматики 5.1.
-- AST-интерпретатор: замыкания/upvalue (через Env-цепочку с Cell), varargs,
-  множественные возвраты/присваивания, хвостовые вызовы (trampoline по
-  TailCall-сигналу — глубокая рекурсия `return f()` не переполняет стек).
-- Метатаблицы: `__index`/`__newindex` (цепочки, table|function), арифметика,
-  `__concat`, `__eq`, `__lt`/`__le` (+ fallback `not (b < a)`), `__len`,
+The MVP (phase 1) repeats the evolution of MoonSharp itself: a tree interpreter first —
+it is simpler for porting semantics and for debugging; the VM comes later.
+
+---
+
+## Phases
+
+### Phase 0 — scaffolding ✅
+shard project, CLI `bin/lua5`, spec runner for the conformance files.
+
+### Phase 1 — MVP (semantic compatibility) ✅
+- 5.1 lexer (+ `\x`/`\z` from LuaJIT), parser for the full 5.1 grammar.
+- AST interpreter: closures/upvalues (via an Env chain with Cell), varargs,
+  multiple returns/assignments, tail calls (a trampoline driven by the
+  TailCall signal — deep `return f()` recursion does not overflow the stack).
+- Metatables: `__index`/`__newindex` (chains, table|function), arithmetic,
+  `__concat`, `__eq`, `__lt`/`__le` (+ `not (b < a)` fallback), `__len`,
   `__call`, `__tostring`, `__unm`, protected metatables.
-- stdlib: base (pcall/xpcall/error с уровнями, select/unpack, next/pairs/
-  ipairs, setmetatable, loadstring, assert, tonumber с базой), math (вкл.
-  fmod/modf/random), table (insert/remove/concat/sort), string: базовые +
-  **полный порт движка паттернов lstrlib** (классы, множители, `%b`, `%f`,
-  backrefs, позиционные и пустые захваты, find/match/gmatch/gsub, plain),
-  string.format (d/i/x/o/e/f/g/s/q/c, флаги, `*`), минимальный os.
-- Interop-срез: макрос `expose` + аннотация `@[LuaMethod]`, оборачивание
-  Crystal-объекта в userdata с методами; конвертация аргументов по
-  ограничениям типов. Полный слой — фаза 4.
-- Conformance-набор `.lua` в spec/conformance/.
+- stdlib: base (pcall/xpcall/error with levels, select/unpack, next/pairs/
+  ipairs, setmetatable, loadstring, assert, tonumber with a base), math (incl.
+  fmod/modf/random), table (insert/remove/concat/sort), string: the basics +
+  **a full port of the lstrlib pattern engine** (classes, quantifiers, `%b`, `%f`,
+  backrefs, position and empty captures, find/match/gmatch/gsub, plain),
+  string.format (d/i/x/o/e/f/g/s/q/c, flags, `*`), a minimal os.
+- Interop slice: the `expose` macro + the `@[LuaMethod]` annotation, wrapping a
+  Crystal object in userdata with methods; argument conversion driven by
+  type restrictions. The full layer is phase 4.
+- Conformance suite of `.lua` files in spec/conformance/.
 
-DoD фазы 1: все conformance-файлы зелёные; `return f()`-рекурсия 1e6 итераций
-без переполнения стека; типичный SoC-скрипт с ООП (`setmetatable(t, {__index=...})`)
-выполняется.
+Phase 1 DoD: all conformance files are green; `return f()` recursion of 1e6 iterations
+without stack overflow; a typical SoC script with OOP (`setmetatable(t, {__index=...})`)
+runs.
 
-### Фаза 2 — добивка 5.1/LuaJIT ✅ (2026-11, кроме известного списка ниже)
-- os.date/time полный, io (минимальный), debug-библиотека полная: getinfo/
-  getlocal/setlocal/getupvalue/setupvalue/traceback (формат db_errorfb с
-  эллипсисом LEVELS1/2), **hooks** — `debug.sethook/gethook` per-state
-  (свапаются с корутиной): события line/call/return/count/"tail return";
-  line-события по правилу traceexec (вход в функцию, обратные прыжки,
-  смена строки), call/return вокруг C-вызовов через виртуальные C-кадры.
-- **Level-walk с C-кадрами**: нативные вызовы регистрируются в
-  native-stack ({fn, fsize, args}) и interleav'ятся с Lua-кадрами по
-  счётчику кадров — `pcall(getfenv, 3)` в db.lua видит C-кадр pcall.
-  Tail calls: кадр переиспользуется (Frame#tail_calls), level-walk даёт
-  виртуальные уровни what="tail" ("=(tail call)", func=nil, getfenv —
-  громкая ошибка). Кадры корутины сохраняются после error-смерти
-  (debug.traceback(co) работает, внутренний уровень — упавший вызов).
-- Кодген сверен с luac 5.1.5: `local a` без инициализатора не эмитит
-  LOADNIL на старте функции (окно регистров nil-заполняется на входе
-  кадра — push_call/run_vm/fast-path, как luaD_precall), в теле цикла —
-  эмитит; FORPREP прыгает на FORLOOP с пре-вычитанием шага; FORLOOP
-  атрибутирован строке `for` (luaK_fixline); неявный RETURN главного
-  чанка — строка последнего токена.
-- goto/labels (5.2/LuaJIT), `//` — не вошли (не использует реальный
-  LuaJIT-код GSC; добавить при необходимости).
-- Известные красные lua5.1-tests (6 из 23, остальное зелёное):
-  calls.lua:250 (lazy reader), gc.lua:107 (step-counting),
-  main.lua + all.lua (порт lua.c CLI: os.execute), big.lua (падает и на
-  эталонном 5.1.5 x64 на line 11; line-361 top-level yield отвергается
-  корректно — проверено эталоном).
+### Phase 2 — completing 5.1/LuaJIT ✅ (2026-11, except for the known list below)
+- os.date/time complete, io (minimal), debug library complete: getinfo/
+  getlocal/setlocal/getupvalue/setupvalue/traceback (db_errorfb format with
+  the LEVELS1/2 ellipsis), **hooks** — `debug.sethook/gethook` per state
+  (swapped along with the coroutine): line/call/return/count/"tail return" events;
+  line events follow the traceexec rule (function entry, backward jumps,
+  line change), call/return around C calls via virtual C frames.
+- **Level walk with C frames**: native calls are registered on the
+  native stack ({fn, fsize, args}) and interleaved with Lua frames by
+  frame counter — `pcall(getfenv, 3)` in db.lua sees pcall's C frame.
+  Tail calls: the frame is reused (Frame#tail_calls), the level walk yields
+  virtual levels with what="tail" ("=(tail call)", func=nil, getfenv —
+  a loud error). Coroutine frames are preserved after death by error
+  (debug.traceback(co) works; the innermost level is the failed call).
+- Codegen verified against luac 5.1.5: `local a` without an initializer does not emit
+  LOADNIL at function start (the register window is nil-filled on frame
+  entry — push_call/run_vm/fast-path, like luaD_precall), but in a loop body it
+  does; FORPREP jumps to FORLOOP with the step pre-subtracted; FORLOOP
+  is attributed to the `for` line (luaK_fixline); the implicit RETURN of the main
+  chunk gets the line of the last token.
+- goto/labels (5.2/LuaJIT), `//` — not included (real GSC LuaJIT code does
+  not use them; add if needed).
+- Known red lua5.1-tests (6 of 23, the rest are green):
+  calls.lua:250 (lazy reader), gc.lua:107 (step counting),
+  main.lua + all.lua (port of the lua.c CLI: os.execute), big.lua (also fails on
+  the reference 5.1.5 x64 at line 11; the top-level yield at line 361 is rejected
+  correctly — verified against the reference).
 
-### Фаза 3 — байткод-VM (порт MoonSharp Execution/Vm)
-- Компиляция AST → свой байткод, switch-цикл диспетчеризации. ✅
-  Исполнение — упакованный 64-битный формат (op:8 | a:16s | b:20s | c:20s),
-  `Proto#packed` — фикс-энкодинг, который будет читать и JIT (фаза 5).
-- **Представление значения — исследование закрыто (2026-11)**: union-алиас
-  Crystal УЖЕ является tagged-layout'ом фиксированных 16 байт
-  (type_id + payload); hand-written `struct Value` с tag+полями выходит
-  24–32 байта — хуже. NaN-boxing (8 байт) для интерпретаторных контейнеров
-  заблокирован Boehm GC: указатель, спрятанный в NaN-паттерне,
-  консервативный сканер не видит → преждевременный сбор. Вывод: для
-  скорости интерпретатора смена представления ничего не даёт; боксинг
-  решается на этапе JIT — там значения живут в регистрах небоксированными
-  и на стек подчинён дисциплине кадра JIT (см. «JIT», п. 2).
-- Корутины: value-stack на корутину (не Crystal-файберы) — порт семантики
-  `resume`/`yield`/wrap, включая yield через метаметоды (в 5.1 запрещён —
-  честная ошибка). ✅ (2026-11): `LuaCoroutine` со своим стеком/кадрами/
-  реестром open-upvalues (свапается в Interp целиком — общий реестр давал
-  бы коллизии захвата по индексу), `YieldSignal` unwind + `@yield_call`
-  контекст в корутине; yield легален только на глубине 1 без Crystal-кадра
-  в цепочке (`@entry_stack`/`@call_depth`), иначе честная ошибка
-  «across a Crystal call boundary» (pcall ловит её — как PUC 5.1).
-- Интерпретатор не удаляется: он fallback навсегда.
+### Phase 3 — bytecode VM (port of MoonSharp Execution/Vm)
+- Compilation of the AST → our own bytecode, switch-loop dispatch. ✅
+  Execution uses a packed 64-bit format (op:8 | a:16s | b:20s | c:20s),
+  `Proto#packed` — a fixed encoding that the JIT (phase 5) will read as well.
+- **Value representation — investigation closed (2026-11)**: a Crystal union
+  alias ALREADY IS a tagged layout of a fixed 16 bytes
+  (type_id + payload); a hand-written `struct Value` with tag+fields comes out at
+  24–32 bytes — worse. NaN-boxing (8 bytes) for interpreter containers is
+  blocked by Boehm GC: a pointer hidden in a NaN pattern is invisible
+  to the conservative scanner → premature collection. Conclusion: for
+  interpreter speed, changing the representation gains nothing; boxing
+  is addressed at the JIT stage — there values live unboxed in registers
+  and stack spills follow the JIT frame discipline (see "JIT", item 2).
+- Coroutines: a value stack per coroutine (not Crystal fibers) — a port of the
+  `resume`/`yield`/wrap semantics, including yield across metamethods (forbidden in 5.1 —
+  a clean error). ✅ (2026-11): `LuaCoroutine` with its own stack/frames/
+  open-upvalue registry (swapped into Interp as a whole — a shared registry would
+  cause capture collisions by index), `YieldSignal` unwind + `@yield_call`
+  context in the coroutine; yield is legal only at depth 1 with no Crystal frame
+  in the chain (`@entry_stack`/`@call_depth`), otherwise a clean error
+  "across a Crystal call boundary" (pcall catches it — as in PUC 5.1).
+- The interpreter is not removed: it stays as the fallback forever.
 
-### Фаза 4 — Interop: полный luabind (порт MoonSharp Interop/) ✅ (2026-11)
-- Аннотации: `@[LuaMethod]` (методы), `@[LuaProperty]` (геттеры/сеттеры как
-  Lua-поля через функциональные `__index`/`__newindex`), `@[LuaConstructor]`
-  (на `initialize`; наследуется подклассами без переобъявления).
-- Наследование: методы/свойства/конструкторы предка видны из Lua через
-  `__index`-цепочки таблиц методов и обход цепочки классов геттерами/
-  сеттерами; `Klass.new(...)` из Lua — `interp.expose_class`.
-- Перегрузки: runtime-диспетчер по типам аргументов на стеке (порт
-  luabind `match_signature`: kinds-сигнатуры генерируются на компиляции,
-  скоринг точных/слабых совпадений; единственный оверлоад вызывается
-  напрямую ради точных сообщений об ошибках).
-- Конвертеры в обе стороны: Int32/64, Float64, String, Bool, nilable
+### Phase 4 — Interop: full luabind (port of MoonSharp Interop/) ✅ (2026-11)
+- Annotations: `@[LuaMethod]` (methods), `@[LuaProperty]` (getters/setters as
+  Lua fields via function-valued `__index`/`__newindex`), `@[LuaConstructor]`
+  (on `initialize`; inherited by subclasses without redeclaration).
+- Inheritance: an ancestor's methods/properties/constructors are visible from Lua via
+  `__index` chains of method tables and via getters/setters walking the class
+  chain; `Klass.new(...)` from Lua — `interp.expose_class`.
+- Overloads: a runtime dispatcher on the types of the arguments on the stack (port of
+  luabind `match_signature`: kind signatures are generated at compile time,
+  exact/weak matches are scored; a single overload is called
+  directly for the sake of precise error messages).
+- Converters in both directions: Int32/64, Float64, String, Bool, nilable
   (`T?` → `arg_t_opt`), `Array(String|Float64|LuaValue)` ↔ table
-  (с громкой ошибкой на дырках), любые `Exposable`-классы как userdata;
-  расширяемо своими перегрузками `arg_t`/`ret`.
-- Модель ошибок: Lua-ошибка — Crystal-исключение и наоборот без потерь;
-  `error(table)` доезжает до pcall той же таблицей; чужие Crystal-
-  исключения в методах оборачиваются в Lua-ошибку (`call_native`) и
-  ловятся `pcall`.
-- Известная особенность Crystal: метод, который всегда рейзится,
-  выводится как NoReturn и компилятор подменяет тело прокa
-  («can't execute») — сгенерированные проки оборачиваются в
-  rescue-проброс.
+  (with a loud error on holes), any `Exposable` classes as userdata;
+  extensible with your own `arg_t`/`ret` overloads.
+- Error model: a Lua error maps to a Crystal exception and back without loss;
+  `error(table)` reaches pcall as the same table; foreign Crystal
+  exceptions raised in methods are wrapped in a Lua error (`call_native`) and
+  caught by `pcall`.
+- A known Crystal quirk: a method that always raises
+  is inferred as NoReturn, and the compiler replaces the proc body
+  ("can't execute") — the generated procs are wrapped in a
+  rescue-and-reraise.
 
-### Фаза 5 — JIT (в работе)
-Детальный рабочий план — **JIT.md** (архитектура, вехи M0–M6, критерии,
-риски). **Статус: M0 ✅, M1 ✅ (LLVM ORC end-to-end, fib 2.1×), M2 ✅
-(полное покрытие опкодов хелперами), M2.1 ✅ (2026-11-07: hot-fixes
-miscompile'ов + back-edge hotness с OSR-входом), M3.1 ✅ (специализация
-данных), M3.2 ✅ (2026-11-07: -O2 IR-пайплайн, инлайн back-edge гейтов,
-прямые JIT→JIT вызовы, плоская string-key таблица с инлайн-пробой
-GETTABLE/SETTABLE/SELF), M3.3 ✅ (2026-11-07: loop-carried SSA/phi для
-числовых for), M3.4 ✅ (2026-11-07: типовая обратная связь — per-pc
-семплинг форм операндов, полиморфная арифметика/сравнения без deopt-churn,
-перекомпиляция по расширению маски; фикс тиринга калли из JIT-вызовов),
-M3.5 ✅ (2026-11-07: фикс окна инлайн-пробы строковых ключей — `+smask`
-в индексе сдвигал окно на home−1 и ронял каждую пробу в хелпер с самой
-M3.2; murmur-микшер `Lua.slot_hash` вместо фибоначчи-хэша; fast1-путь
-для числовых builtin'ов; nbody 2.64→1.55s, 1.34× быстрее lua5.1),
-M3.6 ✅ (2026-11-07: спекулятивные GETTABLE/SETTABLE/SELF — мисс-гварды
-в deopt вместо helper-мержа при чистом фидбеке FB_TMISS, provenance живёт
-по fast-пути; сэмплер — сам jit_deopt; drift-перекомпиляция до
-OSR-продолжения со снятием osr_blocked — лечит crawl once-called фреймов
-после одного спекулятивного промаха), M3.7 ✅ (2026-11-08: межблочный
-SSA/phi-мердж числовой provenance — статический dataflow-фикспоинт по
-CFG, f64-phi на merge- и jump-entry-блоках, OSR guard-цепочки; попутно
-три багфикса: kill_all в терминирующих deopt-путях эмиттера (стирал
-provenance срединной генерации с M1), кап fb_gen=3 при >3 widening-pc
-(вечный deopt-churn), load 0.7→0.5 flat string-таблицы; fft −17%,
-бенчи стали билд-независимыми),
-M5 ✅ частично (2026-11-08: **хот-колл инлайн** — per-pc call-site
-фидбек (интерпретатор + jit_dispatch_call), инлайн чистых арифметических
-калли ≤64 опкодов за closure-identity guard'ом в теневом окне кадра,
-guard-deopt рестартует CALL, дрейф через снапшоты фидбека калли; **инлайн
-GETUPVAL** — upvalue-ячейка читается тремя загрузками напрямую, без
-хелпера; **инлайн fast1-вызовов** — math.*-билтин за tag+identity гардом
-через C-обёртку jit_fast1 (nbody: dispatch 20M→3, −37%); попутно NEQ
-NaN-багфикс UNE; spectral-norm −54% суммарно (3.8× против lua5.1), nbody
-−37% (3.4×); остаток M5 — escape-анализ простых таблиц).
-M5.2 ✅ (2026-11-08: **weak-tick на back-edge** — при живых weak-таблицах
-JIT-цикл выполняет тот же weak-GC tick, что интерпретатор, и остаётся в
-машинном коде (раньше — пожизненный деопт каждого цикла после первого
-weak-table в процессе); прото с замыканиями деоптится — `__gc`-финализатор
-может писать захваченные слоты за спиной phi; попутно: кросс-блочный
-phi-мердж @tabs/@skeys измерён и откачен как ноль-дельта — LLVM LICM/GVN
-уже выносит эти гварды, табличные гварды не входят в арифметический пол).
-M7.1/M7.2 ✅ (2026-11-08, по явной заявке: **fasta −41% (3.90→2.31),
-array3d −32% (6.20→4.20)**): unboxed f64-массивы в таблицах
-(GC.malloc_atomic — вне консервативного скана Boehm, GC-доля array3d
-45%→0); TFORCALL эмитится в JIT + back-edge hotness в VM (for-in main
-chunk'и не тир-апались); снят bail на VARARG-опкод (vararg/loadstring
-чанки — главный источник fasta); интерпретаторный FB_TMISS-сэмплер
-SETTABLE (fast-форма из raw_set — первая компиляция сразу полиморфна,
-fasta churn 25 компиляций/21 деопт → 4/0). Остаток array3d/fasta —
-вызовный путь (81M builtin-вызовов на array3d) = M4.
-M4.1 ✅ (2026-11-08: **срез M4 — вызывной путь нативных билтинов**:
-per-pc фидбек нативов из интерпретатора и jit_dispatch_call (гейт
-`!@current_co` + early-return — без гейта coro-mgr платил +11% за запись,
-которая там бесполезна), `emit_call_native` — tag+identity+hooks-off
-гвард и один C-ABI hop `jit_call_native`→`jit_native_call` вместо цепочки
-dispatch→call_value→call_native→store_results; **инлайн-проба GETGLOBAL**
-— константный строковый ключ, гварды env/mt, та же flat SSlot-проба, мисс
-→ helper без deopt; array3d **4.20→3.50 (−17%)**, полный сьют без
-регрессий). Остаток M4: TAILCALL, констант-фолдинг.
-M4.2 ✅ (2026-11-08: **warmup-churn** — GETTABLE-сэмплер FB_TMISS в
-интерпретаторе (зеркало M7.2 SETTABLE, `fast_num_key?`), lap-батчинг
-widening-рекампиляций (деопт → 50 интерпретируемых back-edge'ей → одна
-рекампиляция всем lap'ом; цепочки 11→7 генов); futility-блок
-короткоживущих генераций — отрицательный результат, отключён по
-умолчанию (победитель veclib сходится на последнем гене — ex-ante
-неотличим от вечного чурнера xr-update); xr-update 1.69→1.50 (−12%),
-остальные par).
-M4.3 ✅ (2026-11-08: **pairs-путь** — `next()` без аллокаций
-(Interp#ret2 scratch: 2.4M массивов за бенч — Boehm-churn), TFORCALL за
-identity-гвардом натива (`emit_tforcall_native` + фидбек из
-интерпретаторного TFORCALL), SLP-векторизация LLVM выключена (жгла время
-на GEP-цепочках слотов; loop-векторизация оставлена — fft без неё +15%);
-xr-update суммарно **1.69→1.40 (−17%)**, остальные par. Остаток M4:
-TAILCALL, констант-фолдинг, poly-хелперы таблиц.
-Далее — M4 и phi для не-innermost циклов. Кратко:
-тиринг интерпретатор→JIT по горячести, гранулярность —
-функция; значения в JIT — небоксированные double в регистрах при
-инварианте «живые значения всегда достижимы из сканируемой памяти»;
-рантайм-вызовы только через `fun`; ошибки кодами возврата; эмиттер —
-LLVM ORC (v1), свой AArch64 DynAsm-стиль (v2).
-
----
-
-## JIT: что заложить СЕЙЧАС, чтобы прикрутить потом
-
-Кодогенерация в мире «только Crystal, ноль C»:
-
-1. **Субстрат** — байткод-VM из фазы 3. JIT компилирует горячие байткод-функции.
-   К AST-walker JIT не прикручивается, поэтому фаза 3 обязательна.
-
-2. **Представление значения** — `struct Value` фиксированного размера (фаза 3).
-   Сгенерированный код читает тег и payload напрямую; если значение размазано
-   по Crystal-объектам — дешёвой проверки типа нет и JIT теряет смысл.
-
-3. **Граница вызова** — через Crystal `fun` (extern, C-конвенция). Это НЕ
-   «C-слой»: ни строчки кода на C, вся логика в Crystal, `fun` — только
-   объявление сигнатуры, по которой машинный код зовёт рантайм-хелперы
-   (аллокация таблицы, вызов метаметода, tonumber и т.п.). Обычные `def`
-   из JIT не вызывать никогда: ABI обычных методов Crystal не стабилизирован.
-
-4. **Исключения/ошибки** — Crystal-исключения НЕ разматываются сквозь
-   JIT-фреймы (landing pads/personality — не наша епархия). Ошибка идёт
-   кодом возврата по JIT-фреймам (как в VM), в Crystal-исключение
-   конвертируется на внешней границе вызова. С фазы 3 ошибки в VM-цикле
-   тоже переводим на коды возврата — единая механика.
-
-5. **GC** — аллокации только через runtime-хелперы (fun-обёртки над Crystal
-   аллокатором). Boehm сканирует стек/регистры консервативно: значения в
-   JIT-фреймах он видит без нашей помощи, донастройка не нужна.
-
-6. **Кадры вызовов** — сосуществование интерпретируемых и JIT-фреймов в обе
-   стороны; layout кадра фиксируется в фазе 3 (стек значений в кадре —
-   просто массив Value). Корутины: JIT и переключение корутин = проблемы
-   stitching, как у LuaJIT; корутины продолжают исполняться интерпретатором
-   (запрет JIT в корутинах — приемлемое v1-ограничение).
-
-7. **Реализация эмиттера** — выбор в фазе 5:
-   - **LLVM ORC** через llvm-шард: генерируем IR, конвенции/unwind берёт
-     на себя LLVM; рантайм-зависимость на LLVM-библиотеки (Crystal сам
-     LLVM-инструментирован — не чужеродно).
-   - **Свой эмиттер** (DynAsm-стиль): байты опкодов + mmap/mprotect;
-     ноль зависимостей, но x86-64 и AArch64 пишем руками.
-
-Ожидания: интерпретатор на Crystal — нативный код, это не «интерпретатор
-интерпретатора»; JIT даёт выигрыш относительно НАШЕГО интерпретатора/VM.
-Гоняться с LuaJIT не цель — цель полная семантика + нативный luabind.
+### Phase 5 — JIT (in progress)
+The detailed working plan is in **JIT.md** (architecture, milestones M0–M6, criteria,
+risks). **Status: M0 ✅, M1 ✅ (LLVM ORC end-to-end, fib 2.1×), M2 ✅
+(full opcode coverage via helpers), M2.1 ✅ (2026-11-07: hot fixes for
+miscompiles + back-edge hotness with OSR entry), M3.1 ✅ (data
+specialization), M3.2 ✅ (2026-11-07: -O2 IR pipeline, inlined back-edge gates,
+direct JIT→JIT calls, a flat string-key table with an inline probe for
+GETTABLE/SETTABLE/SELF), M3.3 ✅ (2026-11-07: loop-carried SSA/phi for
+numeric for loops), M3.4 ✅ (2026-11-07: type feedback — per-pc
+sampling of operand shapes, polymorphic arithmetic/comparisons without deopt churn,
+recompilation when the mask widens; fixed tier-up of callees from JIT calls),
+M3.5 ✅ (2026-11-07: fixed the window of the inline string-key probe — `+smask`
+in the index shifted the window to home−1 and dropped every probe into the helper ever since
+M3.2; murmur mixer `Lua.slot_hash` instead of a Fibonacci hash; fast1 path
+for numeric builtins; nbody 2.64→1.55s, 1.34× faster than lua5.1),
+M3.6 ✅ (2026-11-07: speculative GETTABLE/SETTABLE/SELF — miss guards
+go to deopt instead of a helper merge when the feedback is pure FB_TMISS, provenance survives
+on the fast path; the sampler is jit_deopt itself; drift recompilation ahead of the
+OSR continuation, clearing osr_blocked — cures the crawl of once-called frames
+after a single speculative miss), M3.7 ✅ (2026-11-08: cross-block
+SSA/phi merge of numeric provenance — a static dataflow fixpoint over the
+CFG, f64 phis on merge and jump-entry blocks, OSR guard chains; along the way,
+three bug fixes: kill_all in the emitter's terminating deopt paths (had been wiping
+provenance mid-codegen since M1), cap fb_gen=3 when >3 pcs widen
+(perpetual deopt churn), load factor 0.7→0.5 for the flat string table; fft −17%,
+benchmarks became build-independent),
+M5 ✅ partially (2026-11-08: **hot-call inlining** — per-pc call-site
+feedback (interpreter + jit_dispatch_call), inlining of pure arithmetic
+callees of ≤64 opcodes behind a closure-identity guard in the frame's shadow window,
+a guard deopt restarts the CALL, drift via snapshots of the callee's feedback; **inlined
+GETUPVAL** — the upvalue cell is read directly with three loads, with no
+helper; **inlined fast1 calls** — a math.* builtin behind a tag+identity guard
+through the C wrapper jit_fast1 (nbody: dispatch 20M→3, −37%); along the way, a NEQ
+NaN bug fix (UNE); spectral-norm −54% in total (3.8× vs lua5.1), nbody
+−37% (3.4×); what remains of M5 is escape analysis of simple tables).
+M5.2 ✅ (2026-11-08: **weak tick on the back-edge** — while weak tables are alive,
+a JIT loop runs the same weak-GC tick as the interpreter and stays in
+machine code (previously — a permanent deopt of every loop after the first
+weak table in the process); protos with closures deopt — a `__gc` finalizer
+can write captured slots behind the phi's back; along the way: the cross-block
+phi merge of @tabs/@skeys was measured and reverted as a zero delta — LLVM LICM/GVN
+already hoists these guards, and the table guards are not part of the arithmetic floor).
+M7.1/M7.2 ✅ (2026-11-08, on explicit request: **fasta −41% (3.90→2.31),
+array3d −32% (6.20→4.20)**): unboxed f64 arrays in tables
+(GC.malloc_atomic — outside Boehm's conservative scan, array3d GC share
+45%→0); TFORCALL is emitted in the JIT + back-edge hotness in the VM (for-in main
+chunks did not tier up); removed the bail-out on the VARARG opcode (vararg/loadstring
+chunks — the bulk of fasta); an interpreter FB_TMISS sampler for
+SETTABLE (the fast form from raw_set — the very first compilation is already polymorphic,
+fasta churn 25 compilations/21 deopts → 4/0). What remains of array3d/fasta is
+the call path (81M builtin calls in array3d) = M4.
+M4.1 ✅ (2026-11-08: **a slice of M4 — the call path of native builtins**:
+per-pc native feedback from the interpreter and jit_dispatch_call (gate
+`!@current_co` + early return — without the gate, coro-mgr paid +11% for a write
+that is useless there), `emit_call_native` — a tag+identity+hooks-off
+guard and a single C-ABI hop `jit_call_native`→`jit_native_call` instead of the chain
+dispatch→call_value→call_native→store_results; **inline GETGLOBAL probe**
+— a constant string key, env/mt guards, the same flat SSlot probe, a miss
+→ helper without deopt; array3d **4.20→3.50 (−17%)**, full suite with no
+regressions). Remaining in M4: TAILCALL, constant folding.
+M4.2 ✅ (2026-11-08: **warmup churn** — a GETTABLE FB_TMISS sampler in the
+interpreter (mirror of the M7.2 SETTABLE one, `fast_num_key?`), lap batching
+of widening recompilations (deopt → 50 interpreted back-edges → one
+recompilation for the whole lap; chains of 11→7 gens); a futility block for
+short-lived generations — a negative result, disabled by
+default (the winner, veclib, converges on the last gen — ex-ante
+indistinguishable from the perpetual churner xr-update); xr-update 1.69→1.50 (−12%),
+the rest at par).
+M4.3 ✅ (2026-11-08: **pairs path** — allocation-free `next()`
+(Interp#ret2 scratch: 2.4M arrays per benchmark — Boehm churn), TFORCALL behind
+a native identity guard (`emit_tforcall_native` + feedback from the
+interpreter's TFORCALL), LLVM SLP vectorization turned off (it burned time
+on GEP chains of slots; loop vectorization kept — fft is +15% without it);
+xr-update overall **1.69→1.40 (−17%)**, the rest at par. Remaining in M4:
+TAILCALL, constant folding, polymorphic table helpers.
+Next up — M4 and phi for non-innermost loops. In brief:
+tier-up from interpreter to JIT by hotness, at function
+granularity; values in the JIT are unboxed doubles in registers under the
+invariant "live values are always reachable from scanned memory";
+runtime calls only via `fun`; errors as return codes; the emitter is
+LLVM ORC (v1), our own AArch64 DynAsm-style one (v2).
 
 ---
 
-## Тестирование
+## JIT: what to lay down NOW so it can be bolted on later
 
-- `crystal spec`: юнит-тесты лексера/парсера/интерпретатора + conformance
-  `.lua`-файлы (spec/conformance/*.lua — assert-based, прогон через bin/lua5).
-- Диф-тестирование против системного luajit (где установлен): один файл →
-  два прогона → diff stdout. Ловит расхождения форматирования чисел,
-  паттернов, ошибок.
-- Каждая фаза заканчивается прогоном lua5.1-tests (github.com/lua/lua,
-  ветка 5.1, test/) с зафиксированным списком известных расхождений.
+Code generation in a "Crystal only, zero C" world:
 
-## Риски / принципы
+1. **Substrate** — the bytecode VM from phase 3. The JIT compiles hot bytecode functions.
+   A JIT cannot be bolted onto the AST walker, so phase 3 is mandatory.
 
-- Строки — байты, не UTF-8 (все строковые операции байтовые).
-- Числа — только double (семантика 5.1), печать `%.14g`.
-- `error()` с таблицей/числом доезжает до pcall как есть (без tostring).
-- Порядок `pairs` — insertion order Crystal-хеша (Lua не специфицирует;
-  фиксированный порядок лучше, чем рандом, для диф-тестов).
-- AGENTS-правило переносится сюда: никаких тихих деградаций — незнакомая
-  конструкция = громкая ошибка, а не пустой результат.
+2. **Value representation** — a fixed-size `struct Value` (phase 3).
+   Generated code reads the tag and payload directly; if a value is scattered
+   across Crystal objects, there is no cheap type check and the JIT becomes pointless.
+
+3. **Call boundary** — through Crystal `fun` (extern, C calling convention). This is NOT
+   a "C layer": not a single line of C code, all the logic is in Crystal, and `fun` is only a
+   signature declaration through which machine code calls runtime helpers
+   (table allocation, metamethod calls, tonumber, etc.). Never call ordinary `def`s
+   from the JIT: the ABI of ordinary Crystal methods is not stable.
+
+4. **Exceptions/errors** — Crystal exceptions are NOT unwound through
+   JIT frames (landing pads/personality routines are not our business). An error travels
+   as a return code through JIT frames (as in the VM) and is converted to a Crystal exception
+   at the outer call boundary. Starting with phase 3, errors in the VM loop
+   also move to return codes — a single mechanism.
+
+5. **GC** — allocations only through runtime helpers (fun wrappers over the Crystal
+   allocator). Boehm scans the stack/registers conservatively: it sees values in
+   JIT frames without any help from us, no extra tuning needed.
+
+6. **Call frames** — interpreted and JIT frames coexist, calling each other in both
+   directions; the frame layout is fixed in phase 3 (the value stack in a frame is
+   just an array of Value). Coroutines: JIT plus coroutine switching means stitching
+   problems, as in LuaJIT; coroutines keep running in the interpreter
+   (no JIT inside coroutines is an acceptable v1 limitation).
+
+7. **Emitter implementation** — chosen in phase 5:
+   - **LLVM ORC** via the llvm shard: we generate IR, and LLVM takes care of
+     calling conventions/unwinding; a runtime dependency on the LLVM libraries (Crystal itself
+     is built on LLVM, so it is not foreign).
+   - **Our own emitter** (DynAsm style): opcode bytes + mmap/mprotect;
+     zero dependencies, but x86-64 and AArch64 have to be written by hand.
+
+Expectations: an interpreter in Crystal is native code, not an "interpreter
+of an interpreter"; the JIT gives a speedup relative to OUR interpreter/VM.
+Racing LuaJIT is not the goal — the goal is full semantics + a native luabind.
+
+---
+
+## Testing
+
+- `crystal spec`: unit tests for the lexer/parser/interpreter + conformance
+  `.lua` files (spec/conformance/*.lua — assert-based, run through bin/lua5).
+- Differential testing against the system luajit (where installed): one file →
+  two runs → diff stdout. Catches discrepancies in number formatting,
+  patterns and errors.
+- Every phase ends with a run of lua5.1-tests (github.com/lua/lua,
+  branch 5.1, test/) with a recorded list of known discrepancies.
+
+## Risks / principles
+
+- Strings are bytes, not UTF-8 (all string operations are byte-wise).
+- Numbers are doubles only (5.1 semantics), printed with `%.14g`.
+- `error()` with a table/number reaches pcall as is (no tostring).
+- `pairs` order is the insertion order of the Crystal hash (Lua does not specify it;
+  a fixed order is better than a random one for diff tests).
+- The AGENTS rule carries over here: no silent degradation — an unfamiliar
+  construct = a loud error, not an empty result.

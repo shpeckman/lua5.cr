@@ -1,9 +1,9 @@
--- Churn маленьких таблиц (временные таблицы scheme-логики, дескрипторы
--- спавна): M таблиц за тик, каждая — hash-поля + array-часть +
--- вложенная таблица + строковый ключ; часть уезжает в кольцо
--- «долго живущих», большинство умирает сразу.
--- Профиль: аллокации таблиц/строк, GC-давление мелкими объектами
--- (в отличие от binary-trees — много мелкого, а не глубокое дерево).
+-- Churn of small tables (temporary scheme-logic tables, spawn
+-- descriptors): M tables per tick, each with hash fields + array part +
+-- a nested table + a string key; some move into a ring
+-- of "long-lived" ones, most die immediately.
+-- Profile: table/string allocation, GC pressure from small objects
+-- (unlike binary-trees: many small objects, not a deep tree).
 
 local M     = tonumber(arg and arg[1]) or 24000
 local TICKS = 60
@@ -20,13 +20,13 @@ for tick = 1, TICKS do
     local go = { x = s % 64, y = (i % 8) * 8, z = (s / 64) % 64 }
     local t = {
       id = i,
-      section = "logic@" .. i,            -- строка → аллокация
+      section = "logic@" .. i,            -- string → allocation
       level_vertex = s % 100000,
       go = go,
     }
     for k = 1, 4 do t[k] = (s + k * 7) % 100 end
     sum = (sum + t.go.x + t[2] + #t.section) % 1000000007
-    if s % 64 == 0 then                   -- 1/64 переживает тик
+    if s % 64 == 0 then                   -- 1/64 survives the tick
       local slot = (i % 256) + 1
       ring[slot] = t
     end

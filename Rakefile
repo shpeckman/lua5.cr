@@ -47,7 +47,7 @@ BENCHES = [
   %w[array3d 300],
   %w[fasta 4000000],
   %w[scimark-fft 20000],
-  # bench/xray/*.lua — игровые сценарии по мотивам xray-16 (см. benchmark.md)
+  # bench/xray/*.lua — game scenarios modelled on xray-16 (see benchmark.md)
   %w[xr-update 4000],
   %w[events 20000],
   %w[oop 5000],
